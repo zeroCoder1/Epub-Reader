@@ -9,7 +9,6 @@ import UIKit
 
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
-    var window: UIWindow?
     static var orientationLock: UIInterfaceOrientationMask = .all
 
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
@@ -17,15 +16,18 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        window = UIWindow(frame: UIScreen.main.bounds)
-        // The app chrome (library, settings, theme panels) is designed light-only; lock it to
-        // light so it doesn't flip with the system. The reader themes its page independently
-        // (WebView colors), so dark/sepia reading still works.
-        window?.overrideUserInterfaceStyle = .light
-        let navController = UINavigationController(rootViewController: LibraryViewController())
-        window?.rootViewController = navController
-        window?.makeKeyAndVisible()
+        // Reclaim space from old catalog downloads on launch.
+        DispatchQueue.global(qos: .utility).async { DownloadsManager.evict() }
         return true
     }
-}
 
+    // MARK: - UIScene lifecycle
+
+    func application(_ application: UIApplication,
+                     configurationForConnecting connectingSceneSession: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let config = UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
+        config.delegateClass = SceneDelegate.self
+        return config
+    }
+}
