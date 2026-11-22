@@ -24,6 +24,9 @@ class LibraryViewController: UIViewController, UITableViewDataSource, UITableVie
         view.backgroundColor = .systemBackground
         navigationController?.navigationBar.prefersLargeTitles = true
         navigationItem.largeTitleDisplayMode = .automatic
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "Discover", style: .plain, target: self, action: #selector(openCatalog)
+        )
         setupTableView()
         loadEpubFiles()
     }
@@ -32,7 +35,19 @@ class LibraryViewController: UIViewController, UITableViewDataSource, UITableVie
         super.viewWillAppear(animated)
         // The reader hides the navigation bar for immersive reading; restore it on return.
         navigationController?.setNavigationBarHidden(false, animated: animated)
+        // Keep downloaded books from filling the device.
+        DispatchQueue.global(qos: .utility).async { DownloadsManager.evict() }
         loadEpubFiles()
+    }
+
+    @objc private func openCatalog() {
+        let catalog = CatalogViewController(onOpen: { [weak self] fileURL in
+            guard let self = self else { return }
+            DownloadsManager.markUsed(fileURL)
+            let reader = ReaderViewController(epubURL: fileURL)
+            self.navigationController?.pushViewController(reader, animated: true)
+        })
+        navigationController?.pushViewController(catalog, animated: true)
     }
 
     private func setupTableView() {
@@ -56,10 +71,11 @@ class LibraryViewController: UIViewController, UITableViewDataSource, UITableVie
     private func loadEpubFiles() {
         let bundledEPUBs = discoverEPUBsInBundle()
         let documentEPUBs = discoverEPUBsInDocumentsDirectory()
+        let downloadedEPUBs = DownloadsManager.downloadedEPUBs()
 
         // Keep one entry per absolute path and sort by display name.
         var uniqueByPath: [String: URL] = [:]
-        for url in bundledEPUBs + documentEPUBs {
+        for url in bundledEPUBs + documentEPUBs + downloadedEPUBs {
             uniqueByPath[url.standardizedFileURL.path] = url
         }
 
@@ -146,7 +162,10 @@ class LibraryViewController: UIViewController, UITableViewDataSource, UITableVie
         let cell = tableView.dequeueReusableCell(withIdentifier: "LibraryBookCell", for: indexPath) as! LibraryBookCell
         let fileURL = epubFiles[indexPath.row]
         let path = fileURL.standardizedFileURL.path
-        let footnote = isBundled(fileURL) ? "EPUB · Bundled" : "EPUB"
+        let footnote: String
+        if DownloadsManager.isManaged(fileURL) { footnote = "EPUB · Downloaded" }
+        else if isBundled(fileURL) { footnote = "EPUB · Bundled" }
+        else { footnote = "EPUB" }
 
         if let meta = metaCache[path] {
             cell.configure(title: meta.title, author: meta.author, cover: meta.cover, footnote: footnote)
@@ -160,6 +179,7 @@ class LibraryViewController: UIViewController, UITableViewDataSource, UITableVie
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         let selectedURL = epubFiles[indexPath.row]
         tableView.deselectRow(at: indexPath, animated: true)
+        DownloadsManager.markUsed(selectedURL)   // keep recently-read downloads from being evicted
         do {
             let readableURL = try prepareEPUBForReading(from: selectedURL)
             let readerVC = ReaderViewController(epubURL: readableURL)
