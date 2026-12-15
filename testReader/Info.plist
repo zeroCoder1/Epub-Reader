@@ -25,13 +25,6 @@
 	<dict>
 		<key>NSExceptionDomains</key>
 		<dict>
-			<key>gutendex.com</key>
-			<dict>
-				<key>NSIncludesSubdomains</key>
-				<true/>
-				<key>NSExceptionAllowsInsecureHTTPLoads</key>
-				<true/>
-			</dict>
 			<key>gutenberg.org</key>
 			<dict>
 				<key>NSIncludesSubdomains</key>

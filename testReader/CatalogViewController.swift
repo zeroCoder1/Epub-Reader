@@ -114,9 +114,11 @@ final class CatalogViewController: UIViewController, UISearchBarDelegate, UITabl
                 guard let self = self, generation == self.loadGeneration else { return }
                 self.isLoading = false
                 switch result {
-                case .success(let newBooks):
-                    if newBooks.isEmpty { self.reachedEnd = true }
-                    self.books.append(contentsOf: newBooks)
+                case .success(let result):
+                    if !result.hasMore || result.books.isEmpty { self.reachedEnd = true }
+                    // Popularity ranking can shift between pages; never show a book twice.
+                    var known = Set(self.books.map(\.id))
+                    self.books.append(contentsOf: result.books.filter { known.insert($0.id).inserted })
                     self.page += 1
                     self.statusLabel.text = self.books.isEmpty ? "No books found." : nil
                     self.statusLabel.isHidden = !self.books.isEmpty
@@ -162,10 +164,7 @@ final class CatalogViewController: UIViewController, UISearchBarDelegate, UITabl
     }
 
     private func subtitle(for book: CatalogBook) -> String {
-        var parts: [String] = []
-        if let lang = book.language { parts.append(lang.uppercased()) }
-        parts.append("\(book.downloadCount.formatted()) downloads")
-        return parts.joined(separator: "  ·  ")
+        "EPUB  ·  Public domain  ·  #\(book.id)"
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
