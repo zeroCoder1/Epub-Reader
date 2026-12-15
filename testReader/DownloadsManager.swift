@@ -28,12 +28,13 @@ enum DownloadsManager {
         return dir
     }
 
-    static func localURL(forBookID id: Int) -> URL {
-        directory.appendingPathComponent("catalog-\(id).epub")
+    // key is a catalog book's filename-safe identity, e.g. "1661" (Gutenberg) or "ol-OL45804W".
+    static func localURL(forKey key: String) -> URL {
+        directory.appendingPathComponent("catalog-\(key).epub")
     }
 
-    static func isDownloaded(bookID id: Int) -> Bool {
-        FileManager.default.fileExists(atPath: localURL(forBookID: id).path)
+    static func isDownloaded(key: String) -> Bool {
+        FileManager.default.fileExists(atPath: localURL(forKey: key).path)
     }
 
     static func isManaged(_ url: URL) -> Bool {

@@ -4,8 +4,8 @@
 //
 //  Created by shrutesh sharma on 22/11/26.
 //
-//  "Discover": browse and search free Project Gutenberg books, download them into the
-//  library, and open them in the reader.
+//  "Discover": browse and search free public-domain books from Project Gutenberg or
+//  Open Library, download them into the library, and open them in the reader.
 //
 
 import UIKit
@@ -14,7 +14,9 @@ final class CatalogViewController: UIViewController, UISearchBarDelegate, UITabl
     private let searchBar = UISearchBar()
     private let tableView = UITableView(frame: .zero, style: .plain)
     private let statusLabel = UILabel()
+    private let sourcePicker = UISegmentedControl(items: CatalogSource.allCases.map(\.title))
 
+    private var source: CatalogSource = .gutenberg
     private var books: [CatalogBook] = []
     private var page = 1
     private var isLoading = false
@@ -22,7 +24,7 @@ final class CatalogViewController: UIViewController, UISearchBarDelegate, UITabl
     private var currentSearch: String?
     private var loadGeneration = 0   // bumped on every reset so stale responses are ignored
     private var searchDebounce: DispatchWorkItem?
-    private var downloadingIDs: Set<Int> = []
+    private var downloadingKeys: Set<String> = []
     private static let coverCache = NSCache<NSURL, UIImage>()
 
     // Opens a local EPUB file in the reader; provided by the library.
@@ -51,7 +53,11 @@ final class CatalogViewController: UIViewController, UISearchBarDelegate, UITabl
     }
 
     private func setup() {
-        searchBar.placeholder = "Search Project Gutenberg"
+        sourcePicker.selectedSegmentIndex = source.rawValue
+        sourcePicker.addTarget(self, action: #selector(sourceChanged), for: .valueChanged)
+        navigationItem.titleView = sourcePicker
+
+        searchBar.placeholder = source.searchPlaceholder
         searchBar.delegate = self
         searchBar.searchBarStyle = .minimal
         searchBar.autocapitalizationType = .none
@@ -109,7 +115,7 @@ final class CatalogViewController: UIViewController, UISearchBarDelegate, UITabl
         let generation = loadGeneration
         if books.isEmpty { statusLabel.text = "Loading…"; statusLabel.isHidden = false }
 
-        GutenbergCatalog.fetch(search: currentSearch, page: page) { [weak self] result in
+        source.fetch(search: currentSearch, page: page) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self, generation == self.loadGeneration else { return }
                 self.isLoading = false
@@ -117,8 +123,8 @@ final class CatalogViewController: UIViewController, UISearchBarDelegate, UITabl
                 case .success(let result):
                     if !result.hasMore || result.books.isEmpty { self.reachedEnd = true }
                     // Popularity ranking can shift between pages; never show a book twice.
-                    var known = Set(self.books.map(\.id))
-                    self.books.append(contentsOf: result.books.filter { known.insert($0.id).inserted })
+                    var known = Set(self.books.map(\.key))
+                    self.books.append(contentsOf: result.books.filter { known.insert($0.key).inserted })
                     self.page += 1
                     self.statusLabel.text = self.books.isEmpty ? "No books found." : nil
                     self.statusLabel.isHidden = !self.books.isEmpty
@@ -133,7 +139,15 @@ final class CatalogViewController: UIViewController, UISearchBarDelegate, UITabl
         }
     }
 
-    // MARK: - Search
+    // MARK: - Source & search
+
+    @objc private func sourceChanged() {
+        guard let picked = CatalogSource(rawValue: sourcePicker.selectedSegmentIndex), picked != source else { return }
+        source = picked
+        searchBar.placeholder = picked.searchPlaceholder
+        searchDebounce?.cancel()
+        loadNextPage(reset: true)   // keeps the current search term, now run against the new source
+    }
 
     func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -155,38 +169,34 @@ final class CatalogViewController: UIViewController, UISearchBarDelegate, UITabl
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "CatalogBookCell", for: indexPath) as! CatalogBookCell
         let book = books[indexPath.row]
-        let state: CatalogBookCell.State = downloadingIDs.contains(book.id) ? .downloading
-            : (DownloadsManager.isDownloaded(bookID: book.id) ? .downloaded : .remote)
-        cell.configure(title: book.title, author: book.author, subtitle: subtitle(for: book), state: state)
+        let state: CatalogBookCell.State = downloadingKeys.contains(book.key) ? .downloading
+            : (DownloadsManager.isDownloaded(key: book.key) ? .downloaded : .remote)
+        cell.configure(title: book.title, author: book.author, subtitle: book.detail, state: state)
         loadCover(book.coverURL, forRow: indexPath.row, into: cell)
         if indexPath.row >= books.count - 5 { loadNextPage(reset: false) }
         return cell
     }
 
-    private func subtitle(for book: CatalogBook) -> String {
-        "EPUB  ·  Public domain  ·  #\(book.id)"
-    }
-
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         let book = books[indexPath.row]
-        let local = DownloadsManager.localURL(forBookID: book.id)
+        let local = DownloadsManager.localURL(forKey: book.key)
 
-        if DownloadsManager.isDownloaded(bookID: book.id) {
+        if DownloadsManager.isDownloaded(key: book.key) {
             DownloadsManager.markUsed(local)
             onOpen(local)
             return
         }
-        guard !downloadingIDs.contains(book.id) else { return }
-        print("Catalog: downloading [\(book.id)] \(book.title) from \(book.epubURL?.absoluteString ?? "nil")")
-        downloadingIDs.insert(book.id)
-        reloadRow(indexPath)
+        guard !downloadingKeys.contains(book.key) else { return }
+        print("Catalog: downloading [\(book.key)] \(book.title) from \(book.source.title)")
+        downloadingKeys.insert(book.key)
+        reloadRow(forKey: book.key)
 
-        GutenbergCatalog.download(book) { [weak self] result in
+        book.source.download(book) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                self.downloadingIDs.remove(book.id)
-                self.reloadRow(indexPath)
+                self.downloadingKeys.remove(book.key)
+                self.reloadRow(forKey: book.key)
                 switch result {
                 case .success(let url): self.onOpen(url)
                 case .failure(let error): self.showError(error.localizedDescription)
@@ -195,9 +205,10 @@ final class CatalogViewController: UIViewController, UISearchBarDelegate, UITabl
         }
     }
 
-    private func reloadRow(_ indexPath: IndexPath) {
-        guard indexPath.row < books.count else { return }
-        tableView.reloadRows(at: [indexPath], with: .none)
+    // Looked up by key: the list may have changed (new search or source) while downloading.
+    private func reloadRow(forKey key: String) {
+        guard let row = books.firstIndex(where: { $0.key == key }) else { return }
+        tableView.reloadRows(at: [IndexPath(row: row, section: 0)], with: .none)
     }
 
     // MARK: - Covers
