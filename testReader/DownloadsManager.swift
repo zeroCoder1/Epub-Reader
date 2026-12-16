@@ -9,11 +9,29 @@
 //  per-book reading state is keyed by the book's identifier, so re-downloading a book
 //  restores its position and annotations.
 //
+//  Each download also gets a library entry (title, author, source, date) in an index
+//  stored beside the files, so the library can list and delete downloads by name. The
+//  index lives in the same folder on purpose: if iOS purges the folder, files and entries
+//  disappear together.
+//
 
 import Foundation
 
+// A downloaded book's library entry.
+struct DownloadRecord: Codable {
+    let key: String
+    let fileName: String
+    let title: String
+    let author: String?
+    let source: String        // e.g. "Project Gutenberg", "Open Library"
+    let downloadedAt: Date
+}
+
 enum DownloadsManager {
     static let folderName = "CatalogDownloads"
+    private static let indexFileName = "library-index.json"
+    // Guards the index file, which is written from download callbacks and read by the library.
+    private static let indexLock = NSLock()
     // Books untouched for longer than this are removed on the next sweep.
     static let maxAge: TimeInterval = 14 * 24 * 60 * 60   // 14 days
     // Hard cap on total cached downloads; the oldest-used are dropped first.
@@ -52,8 +70,65 @@ enum DownloadsManager {
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
     }
 
+    // MARK: - Library entries
+
+    // Adds (or replaces) the library entry for a just-downloaded book.
+    static func addRecord(for book: CatalogBook, file: URL) {
+        let record = DownloadRecord(key: book.key, fileName: file.lastPathComponent, title: book.title,
+                                    author: book.author, source: book.source.libraryName, downloadedAt: Date())
+        updateIndex { $0[record.fileName] = record }
+    }
+
+    // Library entries keyed by file name. Files downloaded before entries existed have none;
+    // the library falls back to the EPUB's own metadata for those.
+    static func records() -> [String: DownloadRecord] {
+        indexLock.lock(); defer { indexLock.unlock() }
+        return readIndex()
+    }
+
+    // Deletes a downloaded book: its file and its library entry. Reading position and
+    // annotations are kept, so re-downloading the book later picks up where the reader left off.
+    @discardableResult
+    static func delete(_ url: URL) -> Bool {
+        guard isManaged(url) else { return false }
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) {
+            do { try fm.removeItem(at: url) } catch {
+                print("Downloads: couldn't delete \(url.lastPathComponent): \(error.localizedDescription)")
+                return false
+            }
+        }
+        updateIndex { $0[url.lastPathComponent] = nil }
+        return true
+    }
+
+    private static var indexURL: URL { directory.appendingPathComponent(indexFileName) }
+
+    // Callers must hold indexLock.
+    private static func readIndex() -> [String: DownloadRecord] {
+        guard let data = try? Data(contentsOf: indexURL) else { return [:] }
+        return (try? JSONDecoder().decode([String: DownloadRecord].self, from: data)) ?? [:]
+    }
+
+    // Applies a change and drops entries whose file no longer exists, then saves.
+    private static func updateIndex(_ change: (inout [String: DownloadRecord]) -> Void) {
+        indexLock.lock(); defer { indexLock.unlock() }
+        var index = readIndex()
+        change(&index)
+        let fm = FileManager.default
+        index = index.filter { fm.fileExists(atPath: directory.appendingPathComponent($0.key).path) }
+        do {
+            try JSONEncoder().encode(index).write(to: indexURL, options: .atomic)
+        } catch {
+            print("Downloads: couldn't save library index: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Eviction
+
     // Removes books older than maxAge, then trims to maxTotalBytes (oldest-used first).
     static func evict() {
+        defer { updateIndex { _ in } }   // drop entries for any files removed below
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
         func modDate(_ u: URL) -> Date { (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast }

@@ -22,6 +22,14 @@ enum CatalogSource: Int, CaseIterable {
         }
     }
 
+    // Full name, as shown on downloaded books in the library.
+    var libraryName: String {
+        switch self {
+        case .gutenberg: return "Project Gutenberg"
+        case .openLibrary: return "Open Library"
+        }
+    }
+
     var searchPlaceholder: String {
         switch self {
         case .gutenberg: return "Search Project Gutenberg"
@@ -142,6 +150,7 @@ enum CatalogNetwork {
                 if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
                 try fm.moveItem(at: temp, to: dest)
                 DownloadsManager.markUsed(dest)
+                DownloadsManager.addRecord(for: book, file: dest)
                 print("Catalog download OK [\(book.key)] -> \(dest.lastPathComponent)")
                 completion(.success(dest))
             } catch {
