@@ -17,6 +17,8 @@ class LibraryViewController: UIViewController, UITableViewDataSource, UITableVie
     private struct BookMeta { let title: String; let author: String?; let cover: UIImage? }
     private var metaCache: [String: BookMeta] = [:]
     private var loadingPaths: Set<String> = []
+    // Library entries for books downloaded from Discover, keyed by file name.
+    private var downloadRecords: [String: DownloadRecord] = [:]
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -72,6 +74,7 @@ class LibraryViewController: UIViewController, UITableViewDataSource, UITableVie
         let bundledEPUBs = discoverEPUBsInBundle()
         let documentEPUBs = discoverEPUBsInDocumentsDirectory()
         let downloadedEPUBs = DownloadsManager.downloadedEPUBs()
+        downloadRecords = DownloadsManager.records()
 
         // Keep one entry per absolute path and sort by display name.
         var uniqueByPath: [String: URL] = [:]
@@ -80,7 +83,7 @@ class LibraryViewController: UIViewController, UITableViewDataSource, UITableVie
         }
 
         epubFiles = uniqueByPath.values.sorted {
-            $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
+            sortName($0).localizedCaseInsensitiveCompare(sortName($1)) == .orderedAscending
         }
 
         tableView.reloadData()
@@ -130,6 +133,20 @@ class LibraryViewController: UIViewController, UITableViewDataSource, UITableVie
         return base.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
     }
 
+    private func downloadRecord(for url: URL) -> DownloadRecord? {
+        DownloadsManager.isManaged(url) ? downloadRecords[url.lastPathComponent] : nil
+    }
+
+    // Title known before the EPUB's own metadata loads: the catalog title for downloads
+    // (rather than "catalog 1661"), otherwise the prettified file name.
+    private func fallbackTitle(_ url: URL) -> String {
+        downloadRecord(for: url)?.title ?? prettifiedName(url)
+    }
+
+    private func sortName(_ url: URL) -> String {
+        metaCache[url.standardizedFileURL.path]?.title ?? fallbackTitle(url)
+    }
+
     // MARK: - Metadata loading
 
     private func ensureMetadataLoaded(for url: URL) {
@@ -144,7 +161,9 @@ class LibraryViewController: UIViewController, UITableViewDataSource, UITableVie
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.loadingPaths.remove(path)
-                self.metaCache[path] = BookMeta(title: title ?? self.prettifiedName(url), author: author, cover: cover)
+                let record = self.downloadRecord(for: url)
+                self.metaCache[path] = BookMeta(title: title ?? self.fallbackTitle(url),
+                                                author: author ?? record?.author, cover: cover)
                 if let idx = self.epubFiles.firstIndex(where: { $0.standardizedFileURL.path == path }) {
                     self.tableView.reloadRows(at: [IndexPath(row: idx, section: 0)], with: .none)
                 }
@@ -162,18 +181,46 @@ class LibraryViewController: UIViewController, UITableViewDataSource, UITableVie
         let cell = tableView.dequeueReusableCell(withIdentifier: "LibraryBookCell", for: indexPath) as! LibraryBookCell
         let fileURL = epubFiles[indexPath.row]
         let path = fileURL.standardizedFileURL.path
+        let record = downloadRecord(for: fileURL)
         let footnote: String
-        if DownloadsManager.isManaged(fileURL) { footnote = "EPUB · Downloaded" }
+        if let record = record { footnote = "EPUB · Downloaded from \(record.source)" }
+        else if DownloadsManager.isManaged(fileURL) { footnote = "EPUB · Downloaded" }
         else if isBundled(fileURL) { footnote = "EPUB · Bundled" }
         else { footnote = "EPUB" }
 
         if let meta = metaCache[path] {
             cell.configure(title: meta.title, author: meta.author, cover: meta.cover, footnote: footnote)
         } else {
-            cell.configure(title: prettifiedName(fileURL), author: nil, cover: nil, footnote: footnote)
+            cell.configure(title: fallbackTitle(fileURL), author: record?.author, cover: nil, footnote: footnote)
             ensureMetadataLoaded(for: fileURL)
         }
         return cell
+    }
+
+    // Downloaded books can be swiped away; bundled and user-added books can't.
+    func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        let fileURL = epubFiles[indexPath.row]
+        guard DownloadsManager.isManaged(fileURL) else { return nil }
+        let delete = UIContextualAction(style: .destructive, title: "Delete") { [weak self] _, _, done in
+            done(self?.deleteDownload(fileURL) ?? false)
+        }
+        delete.image = UIImage(systemName: "trash")
+        return UISwipeActionsConfiguration(actions: [delete])
+    }
+
+    private func deleteDownload(_ fileURL: URL) -> Bool {
+        let path = fileURL.standardizedFileURL.path
+        guard DownloadsManager.delete(fileURL) else {
+            showLoadError(title: "Couldn’t Delete Book", message: "The downloaded file couldn’t be removed. Please try again.")
+            return false
+        }
+        metaCache[path] = nil
+        downloadRecords[fileURL.lastPathComponent] = nil
+        if let row = epubFiles.firstIndex(where: { $0.standardizedFileURL.path == path }) {
+            epubFiles.remove(at: row)
+            tableView.deleteRows(at: [IndexPath(row: row, section: 0)], with: .automatic)
+        }
+        return true
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -214,8 +261,8 @@ class LibraryViewController: UIViewController, UITableViewDataSource, UITableVie
         return sourceURL
     }
 
-    private func showLoadError(message: String) {
-        let alert = UIAlertController(title: "Unable to Open EPUB", message: message, preferredStyle: .alert)
+    private func showLoadError(title: String = "Unable to Open EPUB", message: String) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         present(alert, animated: true)
     }
