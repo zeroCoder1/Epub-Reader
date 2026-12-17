@@ -107,4 +107,9 @@ class PageContentViewController: UIViewController {
         // Re-assert this page's target index on appear; no-ops until pagination JS is ready.
         delegate?.scrollToPage(in: webView, pageIndex: targetPageIndex)
     }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        delegate?.pageDidAppear(self)
+    }
 }

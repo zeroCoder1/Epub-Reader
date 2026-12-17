@@ -31,6 +31,12 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
     private var precomputeWorkItem: DispatchWorkItem?
     private var isPageCurlEnabled = UserDefaults.standard.bool(forKey: "isPageCurlEnabled")
     private var appliedAuthorColumns = ReaderViewController.authorColumnsEnabled // detects the setting flipping
+    // How reflowable pages fill the screen. iPad in landscape shows two pages, like a book:
+    //  .single        one page per screen (portrait, iPhone, fixed-layout books)
+    //  .spreadColumns two pages in one view, turned together (slide / fade / scroll)
+    //  .spreadPages   two page views around a centre spine, curled one leaf at a time (page curl)
+    enum ReaderLayoutMode { case single, spreadColumns, spreadPages }
+    private var layoutMode: ReaderLayoutMode = .single // the mode the current page controller was built for
     private let pageLabel = UILabel()
     private var pageLabelShowsTotal = false
     private var bookmarks: [Bookmark] = []
@@ -160,8 +166,14 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-            guard let self = self, !self.isFixedLayoutBook else { return }
-            self.refreshVisibleReflowLayout()
+            guard let self = self, !self.isFixedLayoutBook, !self.spineItems.isEmpty else { return }
+            // Turning an iPad between portrait (one page) and landscape (two pages) changes the
+            // layout mode: rebuild at the same text. Otherwise just re-flow for the new size.
+            if self.desiredLayoutMode() != self.layoutMode {
+                self.relayoutKeepingPlace()
+            } else {
+                self.refreshVisibleReflowLayout()
+            }
         }
     }
 
@@ -213,14 +225,16 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
     }
     
     @objc func highlightSelectedText() {
-        guard let currentPageVC = pageViewController.viewControllers?.first as? PageContentViewController else {
-            return
+        // A two-page spread has two pages; only the one holding the selection returns a result.
+        for pageVC in visiblePageViewControllers {
+            highlightSelection(in: pageVC.webView)
         }
-        
+    }
+
+    private func highlightSelection(in webView: WKWebView) {
         // Get the highlight color from settings
         let highlightColor = UserDefaults.standard.string(forKey: "highlightColor") ?? "yellow"
-        
-        let webView = currentPageVC.webView
+
         let highlightJS = """
         (function() {
             var doc = window.document;
@@ -293,24 +307,95 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
     }
 
     private func recreatePageViewController() {
+        // Switching between one and two pages per screen changes every page boundary, so a
+        // page index can't carry over: rebuild at the same text instead.
+        if !isFixedLayoutBook, desiredLayoutMode() != layoutMode {
+            relayoutKeepingPlace()
+            return
+        }
+        rebuildPageViewController()
+    }
+
+    private func rebuildPageViewController() {
         // Settings/style changed: cached layouts are stale, so drop the warm pool.
         invalidateWebViewPool()
         // Remove old page view controller
         pageViewController.willMove(toParent: nil)
         pageViewController.view.removeFromSuperview()
         pageViewController.removeFromParent()
-        
+
         // Create new one with updated settings
         setupPageViewController()
     }
 
+    // The transition actually used: page curl can't flip its direction for RTL, so RTL books slide.
+    private func effectiveTransition() -> ReaderPageTransition {
+        let transition = ReaderPageTransition(rawValue: UserDefaults.standard.string(forKey: "pageTransition") ?? "slide") ?? .slide
+        return (isRTL && transition == .curl) ? .slide : transition
+    }
+
+    // iPad in landscape reads like an open book: two pages side by side.
+    private func desiredLayoutMode() -> ReaderLayoutMode {
+        guard !isFixedLayoutBook, UIDevice.current.userInterfaceIdiom == .pad else { return .single }
+        let size = view.bounds.size
+        guard size.width > size.height, size.width >= 900 else { return .single }
+        return effectiveTransition() == .curl ? .spreadPages : .spreadColumns
+    }
+
+    // Re-opens the book in the current layout mode at the text that is now at the top of the
+    // screen (exact, via a text offset; falls back to the relative position on image pages).
+    private func relayoutKeepingPlace() {
+        let spine = currentSpineIndex
+        let relative = currentRelativePosition()
+        let reopen: (Int?) -> Void = { [weak self] offset in
+            guard let self = self else { return }
+            self.pendingBookmarkNavigation = Bookmark(spineIndex: spine, pageNumber: self.currentPage, date: Date(),
+                                                      relativePosition: relative, startOffset: offset)
+            self.currentSpineIndex = spine
+            self.currentPage = 0
+            self.rebuildPageViewController()
+        }
+        guard let webView = (pageViewController.viewControllers?.first as? PageContentViewController)?.webView else {
+            reopen(nil); return
+        }
+        webView.evaluateJavaScript(topOfPageOffsetJS()) { result, _ in
+            reopen((result as? Int).flatMap { $0 >= 0 ? $0 : nil })
+        }
+    }
+
+    // The reflowable pages currently on screen: one, or the left and right page of a spread.
+    private var visiblePageViewControllers: [PageContentViewController] {
+        (pageViewController.viewControllers ?? []).compactMap { $0 as? PageContentViewController }
+    }
+
+    // Shows a reflowable page. With a centre spine the page controller needs a left + right pair:
+    // chapters start on a left page, so page 2k is a left page and 2k+1 its right partner (a
+    // blank filler when the chapter has an odd number of pages).
+    private func showReflowPage(_ vc: PageContentViewController, direction: UIPageViewController.NavigationDirection = .forward,
+                                animated: Bool = false) {
+        guard layoutMode == .spreadPages else {
+            pageViewController.setViewControllers([vc], direction: direction, animated: animated)
+            return
+        }
+        let isLeft = vc.pageIndex % 2 == 0
+        guard let partner = createPageViewController(for: isLeft ? vc.pageIndex + 1 : vc.pageIndex - 1,
+                                                     spineIndex: vc.spineIndex) else { return }
+        pageViewController.setViewControllers(isLeft ? [vc, partner] : [partner, vc], direction: direction, animated: animated)
+    }
+
     private func setupPageViewController() {
-        var transition = ReaderPageTransition(rawValue: UserDefaults.standard.string(forKey: "pageTransition") ?? "slide") ?? .slide
-        // Page curl can't flip its direction for RTL, so fall back to slide for RTL books.
-        if isRTL, transition == .curl { transition = .slide }
+        let transition = effectiveTransition()
+        layoutMode = desiredLayoutMode()
         let style: UIPageViewController.TransitionStyle = (transition == .curl) ? .pageCurl : .scroll
         let orientation: UIPageViewController.NavigationOrientation = (transition == .scroll) ? .vertical : .horizontal
-        pageViewController = UIPageViewController(transitionStyle: style, navigationOrientation: orientation, options: nil)
+        if layoutMode == .spreadPages {
+            // An open book: two pages around a centre spine, each leaf curling over it.
+            pageViewController = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal,
+                                                      options: [.spineLocation: NSNumber(value: UIPageViewController.SpineLocation.mid.rawValue)])
+            pageViewController.isDoubleSided = true
+        } else {
+            pageViewController = UIPageViewController(transitionStyle: style, navigationOrientation: orientation, options: nil)
+        }
         pageViewController.dataSource = self
         pageViewController.delegate = self
         // Right-to-left books turn pages the other way: flip the horizontal paging direction
@@ -339,7 +424,11 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
             initial = createPageViewController(for: currentPage)
         }
         if let initial {
-            pageViewController.setViewControllers([initial], direction: .forward, animated: false)
+            if isFixedLayoutBook {
+                pageViewController.setViewControllers([initial], direction: .forward, animated: false)
+            } else {
+                showReflowPage(initial)
+            }
         } else {
             pendingLoadErrorMessage = "No readable chapter was found in this EPUB spine."
         }
@@ -733,7 +822,7 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
         currentPage = 0
         pendingSearchNavigation = (index, result.query, result.occurrence, result.relativePosition)
         if let newPage = createPageViewController(for: 0, spineIndex: index) {
-            pageViewController.setViewControllers([newPage], direction: .forward, animated: false)
+            showReflowPage(newPage)
         }
         updatePageLabel()
     }
@@ -921,9 +1010,18 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
     private func reapplyReaderSettings() {
         // Theme/typography changed: invalidate warm pool so adjacent pages reload with new settings.
         invalidateWebViewPool()
-        if let currentPageVC = pageViewController.viewControllers?.first as? PageContentViewController {
-            applySettings(to: currentPageVC.webView)
-            scrollToPage(in: currentPageVC.webView, pageIndex: currentPage)
+        applySettingsToVisiblePages()
+    }
+
+    // Re-themes every page on screen (both pages of a two-page spread) and keeps each on its page.
+    private func applySettingsToVisiblePages() {
+        let pages = visiblePageViewControllers
+        guard let first = pages.first else { return }
+        applySettings(to: first.webView)
+        scrollToPage(in: first.webView, pageIndex: currentPage)
+        for other in pages.dropFirst() {
+            applySettings(to: other.webView)
+            scrollToPage(in: other.webView, pageIndex: other.pageIndex)
         }
     }
 
@@ -1025,7 +1123,7 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
             pendingBookmarkNavigation = bookmark
             currentPage = 0
             if let newPage = createPageViewController(for: 0, spineIndex: currentSpineIndex) {
-                pageViewController.setViewControllers([newPage], direction: .forward, animated: false)
+                showReflowPage(newPage)
             }
             updatePageLabel()
             return
@@ -1040,7 +1138,7 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
             currentPage = bookmark.pageNumber
         }
         if let newPage = createPageViewController(for: currentPage, spineIndex: currentSpineIndex) {
-            pageViewController.setViewControllers([newPage], direction: .forward, animated: false)
+            showReflowPage(newPage)
         }
         updatePageLabel()
     }
@@ -1067,7 +1165,25 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
     // re-queried at the new index — without swapping the visible webview, which could detach it
     // from the window and blank it (its content process gets jettisoned).
     private func reanchor(toPage target: Int, in webView: WKWebView, spineIndex: Int, pages: Int) {
-        let clamped = min(max(0, target), max(0, pages - 1))
+        var clamped = min(max(0, target), max(0, pages - 1))
+        // Two-page book: the left page shows the spread holding the target (spreads start on an
+        // even page), and the right page follows it — or is blank past the chapter's end.
+        if layoutMode == .spreadPages {
+            clamped -= clamped % 2
+            if let right = visiblePageViewControllers.last, right.webView !== webView, right.spineIndex == spineIndex {
+                let rightPage = clamped + 1
+                let rightWebView = right.webView
+                right.pageIndex = rightPage
+                right.targetPageIndex = rightPage
+                webViewTargetPage[ObjectIdentifier(rightWebView)] = rightPage
+                // Not yet loaded: its didFinish applies the target (and the blank rule) itself.
+                if readyWebViews.contains(ObjectIdentifier(rightWebView)) {
+                    scrollToPage(in: rightWebView, pageIndex: min(rightPage, pages - 1)) {
+                        rightWebView.alpha = rightPage < pages ? 1 : 0
+                    }
+                }
+            }
+        }
         scrollToPage(in: webView, pageIndex: clamped) { webView.alpha = 1 }
         webViewChapter[ObjectIdentifier(webView)] = spineIndex
         webViewTargetPage[ObjectIdentifier(webView)] = clamped
@@ -1105,8 +1221,8 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
         let wasOnCurrentSpine = highlights[index].spineIndex == currentSpineIndex
         highlights.remove(at: index)
         saveHighlights()
-        if wasOnCurrentSpine, let newPage = createPageViewController(for: currentPage, spineIndex: currentSpineIndex) {
-            pageViewController.setViewControllers([newPage], direction: .forward, animated: false)
+        if wasOnCurrentSpine, !isFixedLayoutBook, let newPage = createPageViewController(for: currentPage, spineIndex: currentSpineIndex) {
+            showReflowPage(newPage)
         }
     }
 
@@ -1116,7 +1232,7 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
         currentPage = 0
         pendingHighlightNavigation = highlight
         if let newPage = createPageViewController(for: 0, spineIndex: currentSpineIndex) {
-            pageViewController.setViewControllers([newPage], direction: .forward, animated: false)
+            showReflowPage(newPage)
         }
         updatePageLabel()
     }
@@ -1124,10 +1240,7 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
     private func applyDarkMode(_ enabled: Bool) {
         UserDefaults.standard.set(enabled, forKey: "isDarkMode")
         invalidateWebViewPool()
-        if let currentPageVC = pageViewController.viewControllers?.first as? PageContentViewController {
-            applySettings(to: currentPageVC.webView)
-            scrollToPage(in: currentPageVC.webView, pageIndex: currentPage)
-        }
+        applySettingsToVisiblePages()
     }
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
         return AppDelegate.orientationLock
@@ -1519,7 +1632,7 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
         currentPage = 0
         pendingAnchorNavigation = anchor.map { (index, $0) }
         if let newPage = createPageViewController(for: 0, spineIndex: index) {
-            pageViewController.setViewControllers([newPage], direction: .forward, animated: false)
+            showReflowPage(newPage)
         }
         updatePageLabel()
     }
@@ -1724,9 +1837,11 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
                 // Chapter is already laid out, but the warm webview still shows its previous
                 // page. Scroll to the target first, then reveal, so we don't flash the old page
                 // (e.g. jumping back to a chapter briefly showed page 1 before the last page).
+                // A two-page book's blank filler (past the chapter's last page) stays hidden.
+                let isBlankFiller = layoutMode == .spreadPages && pageIndex >= max(1, totalPagesPerSpine[targetSpineIndex])
                 webView.alpha = 0
                 scrollToPage(in: webView, pageIndex: pageIndex) {
-                    webView.alpha = 1
+                    webView.alpha = isBlankFiller ? 0 : 1
                 }
             }
         }
@@ -1747,6 +1862,29 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
         webTapGesture.delegate = self
         webView.addGestureRecognizer(webTapGesture)
         return webView
+    }
+
+    // Page curl prepares the next pages off screen, where the safe-area insets the page padding
+    // depends on are still zero, so they paginate with a different page height than pages laid out
+    // on screen and the two halves of a spread stop lining up. Once a page of a two-page spread is
+    // on screen, re-lay it out with its real insets and keep it on its page.
+    func pageDidAppear(_ vc: PageContentViewController) {
+        guard layoutMode == .spreadPages, readyWebViews.contains(ObjectIdentifier(vc.webView)) else { return }
+        let webView = vc.webView
+        DispatchQueue.main.async { [weak self, weak vc] in
+            webView.evaluateJavaScript("if(window.refreshLayout){window.refreshLayout();}(window.getTotalPages?window.getTotalPages():1);") { result, _ in
+                guard let self = self, let vc = vc, self.layoutMode == .spreadPages else { return }
+                let pages = ((result as? Int).flatMap { $0 > 0 ? $0 : nil }) ?? 1
+                if vc.spineIndex >= 0, vc.spineIndex < self.totalPagesPerSpine.count {
+                    self.totalPagesPerSpine[vc.spineIndex] = pages
+                }
+                let isBlankFiller = vc.pageIndex >= pages
+                self.scrollToPage(in: webView, pageIndex: min(vc.pageIndex, pages - 1)) {
+                    webView.alpha = isBlankFiller ? 0 : 1
+                }
+                if self.isVisibleWebView(webView) { self.updatePageLabel() }
+            }
+        }
     }
 
     // Called from a discarded PageContentViewController: return its webview to the warm pool.
@@ -1799,7 +1937,11 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
             precomputeWebView = webView
         }
         webView.alpha = 0
-        webView.frame = bounds
+        // Count pages at the size they're shown: half the screen when each page of a two-page
+        // spread is its own view.
+        var pageFrame = bounds
+        if layoutMode == .spreadPages { pageFrame.size.width = bounds.width / 2 }
+        webView.frame = pageFrame
         precomputeIndex = 0
         loadNextPrecomputeChapter()
     }
@@ -1960,8 +2102,10 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
             }
 
             let targetPage = min(max(0, requestedPage), pages - 1)
+            // In a two-page book, the right page after an odd-length chapter's last page stays blank.
+            let isBlankFiller = self.layoutMode == .spreadPages && requestedPage >= pages
             self.scrollToPage(in: webView, pageIndex: targetPage) {
-                webView.alpha = 1
+                webView.alpha = isBlankFiller ? 0 : 1
             }
             if self.isVisibleWebView(webView) {
                 self.currentSpineIndex = spineIndex
@@ -2106,7 +2250,17 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
         let isDarkMode = UserDefaults.standard.bool(forKey: "isDarkMode")
         let bg = isDarkMode ? darkBackground : backgroundColor
         let color = isDarkMode ? darkText : textColor
-        return "{ fontFamily: '\(fontFamily)', fontSize: \(fontSize), fontWeight: '\(fontWeight)', color: '\(color)', bg: '\(bg)', lineHeight: \(lineHeight), letterSpacing: \(letterSpacing), wordSpacing: \(wordSpacing), margins: \(margins), justify: \(justify), authorColumns: \(Self.authorColumnsEnabled) }"
+        return "{ fontFamily: '\(fontFamily)', fontSize: \(fontSize), fontWeight: '\(fontWeight)', color: '\(color)', bg: '\(bg)', lineHeight: \(lineHeight), letterSpacing: \(letterSpacing), wordSpacing: \(wordSpacing), margins: \(margins), justify: \(justify), authorColumns: \(Self.authorColumnsEnabled), spread: \(spreadThemeValue) }"
+    }
+
+    // Tells the paginator how pages fill the screen: 0 one page, 1 two pages in this view
+    // (columns), 2 this view is one page of a two-page spread (always a single column).
+    private var spreadThemeValue: Int {
+        switch layoutMode {
+        case .single: return 0
+        case .spreadColumns: return 1
+        case .spreadPages: return 2
+        }
     }
 
     // Lay out books that ask for CSS columns as two columns per page on wide screens.
@@ -2201,9 +2355,18 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
             // Otherwise null: one column per page, exactly as before.
             function twoUpLayout(w){
                 var t = window.__rdr.theme, a = window.__rdr.authorCols;
-                if (!t.authorColumns || !a || window.__rdr.vertical) return null;
-                var fs = t.fontSize || 16;
-                var gap = Math.round(Math.min(56, Math.max(20, a.gap || fs * 2)));
+                // spread 2: this view is one page of a two-page spread, so it's a single column.
+                if (window.__rdr.vertical || t.spread === 2) return null;
+                var fs = t.fontSize || 16, gap;
+                if (t.spread === 1) {
+                    // Two pages side by side for every book (iPad landscape), with a gutter as wide
+                    // as both pages' inner margins, like an open book.
+                    a = a || { width: 0, gap: 0, rule: null };
+                    gap = 48 + 2 * (t.margins || 0);
+                } else {
+                    if (!t.authorColumns || !a) return null;
+                    gap = Math.round(Math.min(56, Math.max(20, a.gap || fs * 2)));
+                }
                 var colW = Math.floor((w - gap) / 2);
                 if (colW < Math.max(fs * 15, a.width || 0)) return null;
                 // Integer columns with the gap absorbing the remainder keep page steps exact.
@@ -2616,6 +2779,17 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
             return createSpreadViewController(spreadIndex: si - 1)
         }
 
+        // Two-page book: a right page (odd index) is preceded by its left partner; a chapter's
+        // first page by the previous chapter's last right page (its blank filler if odd-length).
+        if layoutMode == .spreadPages {
+            if current.pageIndex > 0 {
+                return createPageViewController(for: current.pageIndex - 1, spineIndex: current.spineIndex)
+            }
+            guard let previousSpine = previousLinearSpineIndex(before: current.spineIndex) else { return nil }
+            let pages = max(1, totalPagesPerSpine[previousSpine])
+            return createPageViewController(for: pages % 2 == 0 ? pages - 1 : pages, spineIndex: previousSpine)
+        }
+
         if current.pageIndex > 0 {
             // Previous page in same chapter
             let previousPage = current.pageIndex - 1
@@ -2635,6 +2809,16 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
         if isFixedLayoutBook {
             guard let si = spreadIndex(containingSpine: current.spineIndex), si < spreads.count - 1 else { return nil }
             return createSpreadViewController(spreadIndex: si + 1)
+        }
+
+        // Two-page book: a left page (even index) is always followed by its right partner, even
+        // past the chapter's end (a blank filler), so the next chapter starts on a left page.
+        if layoutMode == .spreadPages {
+            if current.pageIndex % 2 == 0 || current.pageIndex + 1 < totalPagesPerSpine[current.spineIndex] {
+                return createPageViewController(for: current.pageIndex + 1, spineIndex: current.spineIndex)
+            }
+            guard let nextSpine = nextLinearSpineIndex(after: current.spineIndex) else { return nil }
+            return createPageViewController(for: 0, spineIndex: nextSpine)
         }
 
         if current.pageIndex < totalPagesPerSpine[current.spineIndex] - 1 {
@@ -2722,7 +2906,7 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
 
                 // Navigate to the spine first
                 if let newPage = createPageViewController(for: 0, spineIndex: currentSpineIndex) {
-                    pageViewController.setViewControllers([newPage], direction: .forward, animated: false)
+                    showReflowPage(newPage)
                 }
 
                 // Find the correct page after the content loads
@@ -2796,6 +2980,12 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
         
         webView.evaluateJavaScript(findHighlightJS) { result, error in
             if let pageNumber = result as? Int {
+                // Two-page book: move both pages of the spread together.
+                if self.layoutMode == .spreadPages {
+                    let pages = max(1, self.totalPagesPerSpine[currentPageVC.spineIndex])
+                    self.reanchor(toPage: pageNumber, in: webView, spineIndex: currentPageVC.spineIndex, pages: pages)
+                    return
+                }
                 self.currentPage = pageNumber
                 self.scrollToPage(in: webView, pageIndex: pageNumber) {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
