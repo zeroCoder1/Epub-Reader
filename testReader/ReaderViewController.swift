@@ -30,6 +30,7 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
     private var didScheduleInitialPrecompute = false
     private var precomputeWorkItem: DispatchWorkItem?
     private var isPageCurlEnabled = UserDefaults.standard.bool(forKey: "isPageCurlEnabled")
+    private var appliedAuthorColumns = ReaderViewController.authorColumnsEnabled // detects the setting flipping
     private let pageLabel = UILabel()
     private var pageLabelShowsTotal = false
     private var bookmarks: [Bookmark] = []
@@ -941,7 +942,14 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
     }
 
     func customizeThemeDidUpdate(_ controller: CustomizeThemeViewController) {
+        let columnsChanged = Self.authorColumnsEnabled != appliedAuthorColumns
+        appliedAuthorColumns = Self.authorColumnsEnabled
         reapplyReaderSettings()
+        // Switching between one and two columns per page reflows the chapter and changes its
+        // page count, so re-anchor the visible chapter to the same spot (as rotation does).
+        if columnsChanged && !isFixedLayoutBook {
+            refreshVisibleReflowLayout()
+        }
     }
 
     @objc private func shareCurrentBook() {
@@ -2007,8 +2015,10 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
             if (!el && doc.getElementsByName) { el = doc.getElementsByName(id)[0]; }
             if (!el) { try { el = doc.querySelector('[id="' + id + '"]'); } catch(e){} }
             if (!el) return -1;
-            var pageW = body.clientWidth || 1;
-            var total = Math.max(1, Math.round(body.scrollWidth / pageW));
+            // Use the paginator's page width (two columns + gap in two-up mode) when present.
+            var paged = !!window.__rdrPageWidth;
+            var pageW = (paged ? window.__rdrPageWidth() : body.clientWidth) || 1;
+            var total = paged ? window.getTotalPages() : Math.max(1, Math.round(body.scrollWidth / pageW));
             var prev = body.scrollLeft;
             body.scrollLeft = 0;
             var r = el.getBoundingClientRect();
@@ -2050,8 +2060,10 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
                 }
                 return null;
             }
-            var pageW = body.clientWidth || 1;
-            var total = Math.max(1, Math.round(body.scrollWidth / pageW));
+            // Use the paginator's page width (two columns + gap in two-up mode) when present.
+            var paged = !!window.__rdrPageWidth;
+            var pageW = (paged ? window.__rdrPageWidth() : body.clientWidth) || 1;
+            var total = paged ? window.getTotalPages() : Math.max(1, Math.round(body.scrollWidth / pageW));
             var t = locate(\(start));
             if (!t) return -1;
             var range = doc.createRange();
@@ -2094,7 +2106,12 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
         let isDarkMode = UserDefaults.standard.bool(forKey: "isDarkMode")
         let bg = isDarkMode ? darkBackground : backgroundColor
         let color = isDarkMode ? darkText : textColor
-        return "{ fontFamily: '\(fontFamily)', fontSize: \(fontSize), fontWeight: '\(fontWeight)', color: '\(color)', bg: '\(bg)', lineHeight: \(lineHeight), letterSpacing: \(letterSpacing), wordSpacing: \(wordSpacing), margins: \(margins), justify: \(justify) }"
+        return "{ fontFamily: '\(fontFamily)', fontSize: \(fontSize), fontWeight: '\(fontWeight)', color: '\(color)', bg: '\(bg)', lineHeight: \(lineHeight), letterSpacing: \(letterSpacing), wordSpacing: \(wordSpacing), margins: \(margins), justify: \(justify), authorColumns: \(Self.authorColumnsEnabled) }"
+    }
+
+    // Lay out books that ask for CSS columns as two columns per page on wide screens.
+    static var authorColumnsEnabled: Bool {
+        UserDefaults.standard.object(forKey: "authorColumns") as? Bool ?? true
     }
 
     private func applySettings(to webView: WKWebView) {
@@ -2112,7 +2129,38 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
             var theme = \(readerThemeJSObject());
             var rtl = \(isRTL);
             if (window.__rdr) { window.__rdr.theme = theme; return window.refreshLayout(); }
-            window.__rdr = { currentPage: 0, theme: theme };
+            window.__rdr = { currentPage: 0, theme: theme, twoUp: null };
+            // Author multi-column intent must be read before our flattening CSS is injected.
+            // The outermost element asking for columns that holds most of the chapter's text
+            // counts; small multi-column blocks (an index, a word list) stay flattened.
+            window.__rdr.authorCols = (function(){
+                var b = document.body; if(!b) return null;
+                function textLen(el){ return (el.textContent || '').replace(/\\s+/g, '').length; }
+                var total = textLen(b); if (total < 400) return null;
+                var queue = [{ el: b, depth: 0 }];
+                while (queue.length) {
+                    var it = queue.shift(), el = it.el, cs;
+                    try { cs = getComputedStyle(el); } catch(e) { continue; }
+                    if (cs.display === 'none') continue;
+                    var count = parseInt(cs.columnCount || cs.webkitColumnCount, 10);
+                    var width = parseFloat(cs.columnWidth || cs.webkitColumnWidth);
+                    if (count >= 2 || width > 0) {
+                        var gap = parseFloat(cs.columnGap || cs.webkitColumnGap);
+                        var ruleStyle = cs.columnRuleStyle || cs.webkitColumnRuleStyle || 'none';
+                        return { count: count >= 2 ? count : 0, width: width > 0 ? width : 0, gap: gap > 0 ? gap : 0,
+                                 rule: ruleStyle === 'none' ? null : { style: ruleStyle,
+                                       width: cs.columnRuleWidth || cs.webkitColumnRuleWidth,
+                                       color: cs.columnRuleColor || cs.webkitColumnRuleColor } };
+                    }
+                    // Only an element holding most of the text can qualify, and so can only its ancestors.
+                    if (it.depth < 4) {
+                        for (var c = el.firstElementChild; c; c = c.nextElementSibling) {
+                            if (textLen(c) >= total * 0.6) queue.push({ el: c, depth: it.depth + 1 });
+                        }
+                    }
+                }
+                return null;
+            })();
             var m = document.querySelector('meta[name=viewport]');
             if(!m){ m = document.createElement('meta'); m.setAttribute('name','viewport'); (document.head || document.documentElement).appendChild(m); }
             m.setAttribute('content','width=device-width, initial-scale=1, viewport-fit=cover');
@@ -2148,10 +2196,87 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
                 if(!s){ s = document.createElement('style'); s.id = '__rdrStyle'; (document.head || document.documentElement).appendChild(s); }
                 return s;
             }
+            // Two columns per page when the book asks for columns, the reader allows it, and each
+            // column still gets a comfortable line length (~15em, and the author's own minimum).
+            // Otherwise null: one column per page, exactly as before.
+            function twoUpLayout(w){
+                var t = window.__rdr.theme, a = window.__rdr.authorCols;
+                if (!t.authorColumns || !a || window.__rdr.vertical) return null;
+                var fs = t.fontSize || 16;
+                var gap = Math.round(Math.min(56, Math.max(20, a.gap || fs * 2)));
+                var colW = Math.floor((w - gap) / 2);
+                if (colW < Math.max(fs * 15, a.width || 0)) return null;
+                // Integer columns with the gap absorbing the remainder keep page steps exact.
+                return { colW: colW, gap: w - 2 * colW, rule: a.rule };
+            }
+            function removeSpreadPad(){
+                var pads = document.querySelectorAll('[data-rdr-pad]');
+                for (var i = 0; i < pads.length; i++) pads[i].parentNode.removeChild(pads[i]);
+            }
+            // Two-up pages are counted from where the content really ends, not from scrollWidth:
+            // a trailing column holding only the last paragraph's bottom margin would otherwise
+            // add a blank page. Walks back from the end to the last visible text or media.
+            function twoUpContentPages(b, two){
+                var cs = getComputedStyle(b), bb = b.getBoundingClientRect();
+                var originL = bb.left + (b.clientLeft || 0) + (parseFloat(cs.paddingLeft) || 0);
+                var originR = originL + b.clientWidth;
+                var media = /^(IMG|SVG|VIDEO|CANVAS|OBJECT|EMBED|IFRAME|HR|svg)$/;
+                var walker = document.createTreeWalker(b, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+                    acceptNode: function(n){ return n.nodeType === 1 && n.hasAttribute('data-rdr-pad') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT; }
+                });
+                var prev = b.scrollLeft; b.scrollLeft = 0;
+                while (walker.lastChild()) {}
+                var rect = null, n = walker.currentNode;
+                while (n && n !== b && !rect) {
+                    var rects = null;
+                    if (n.nodeType === 3 && n.textContent.trim()) {
+                        var rg = document.createRange(); rg.selectNodeContents(n); rects = rg.getClientRects();
+                    } else if (n.nodeType === 1 && media.test(n.nodeName)) {
+                        rects = n.getClientRects();
+                    }
+                    for (var i = rects ? rects.length - 1 : -1; i >= 0; i--) {
+                        if (rects[i].width > 0 && rects[i].height > 0) { rect = rects[i]; break; }
+                    }
+                    n = walker.previousNode();
+                }
+                b.scrollLeft = prev;
+                if (!rect) return 1;
+                var step = two.colW + two.gap;
+                var col = rtl ? Math.floor((originR - rect.right + 1) / step) : Math.floor((rect.left - originL + 1) / step);
+                return Math.max(1, Math.floor(Math.max(0, col) / 2) + 1);
+            }
+            // The browser clamps scrolling to the content edge, so if the last page's second
+            // column doesn't exist the final page would shift sideways. Empty column-breaking
+            // spacers extend the content to a full spread. They carry no text, so text offsets
+            // (highlights, bookmarks, search) are unaffected. A spacer can land in an existing
+            // empty trailing column without adding one, so re-measure and add a second if needed.
+            function padToFullSpread(b, two){
+                var pages = twoUpContentPages(b, two);
+                for (var tries = 0; tries < 2; tries++) {
+                    if (b.scrollWidth + two.gap >= pages * 2 * (two.colW + two.gap) - 1) return;
+                    var p = document.createElement('div');
+                    p.setAttribute('data-rdr-pad', '');
+                    p.setAttribute('aria-hidden', 'true');
+                    p.style.cssText = '-webkit-column-break-before:always;break-before:column;height:1px;margin:0;padding:0;border:0;';
+                    b.appendChild(p);
+                }
+            }
+            // The author's column rule, drawn once at the centre of the visible page. A real
+            // column-rule would also be painted in the gap between pages, showing at the edges.
+            function twoUpRuleCSS(b, two){
+                if (!two.rule) return '';
+                var cs = getComputedStyle(b), bb = b.getBoundingClientRect();
+                var x = bb.left + (b.clientLeft || 0) + (parseFloat(cs.paddingLeft) || 0) + two.colW + two.gap / 2;
+                var rw = parseFloat(two.rule.width) || 1;
+                return 'html::after{content:"";position:fixed;pointer-events:none;left:' + (x - rw / 2) + 'px;top:' + bb.top +
+                    'px;height:' + b.clientHeight + 'px;border-left:' + rw + 'px ' + two.rule.style + ' ' + two.rule.color + ';}';
+            }
             function injectStyle(){
                 var b = document.body;
+                removeSpreadPad();
                 var vertical = b ? isVertical() : false;
                 window.__rdr.vertical = vertical;
+                window.__rdr.twoUp = null;
                 ensureStyle().textContent = baseCSS();
                 if(!b) return;
                 var w = b.clientWidth, h = b.clientHeight;
@@ -2171,19 +2296,38 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
                     b.style.setProperty('width', 'auto', 'important');
                     b.style.setProperty('padding', 'calc(env(safe-area-inset-top) + 10px) 24px calc(env(safe-area-inset-bottom) + 40px) 24px', 'important');
                 } else {
-                    b.style.setProperty('-webkit-column-width', w + 'px', 'important');
-                    b.style.setProperty('column-width', w + 'px', 'important');
-                    b.style.setProperty('-webkit-column-gap', '0', 'important');
-                    b.style.setProperty('column-gap', '0', 'important');
+                    var two = twoUpLayout(w);
+                    window.__rdr.twoUp = two;
+                    var colW = two ? two.colW : w;
+                    var gap = two ? two.gap + 'px' : '0';
+                    b.style.setProperty('-webkit-column-width', colW + 'px', 'important');
+                    b.style.setProperty('column-width', colW + 'px', 'important');
+                    b.style.setProperty('-webkit-column-gap', gap, 'important');
+                    b.style.setProperty('column-gap', gap, 'important');
                     b.style.setProperty('-webkit-column-fill', 'auto', 'important');
                     b.style.setProperty('column-fill', 'auto', 'important');
                     b.style.setProperty('max-width', w + 'px', 'important');
                     b.style.setProperty('height', h + 'px', 'important');
+                    if (two) {
+                        padToFullSpread(b, two);
+                        ensureStyle().textContent += twoUpRuleCSS(b, two);
+                    }
                 }
                 b.scrollLeft = 0;
             }
-            function pageWidth(){ return document.body ? document.body.clientWidth : 1; }
-            function totalPages(){ var b = document.body; if(!b) return 1; return Math.max(1, Math.round(b.scrollWidth / pageWidth())); }
+            // One page is one column, or two columns plus the gap after them in two-up mode.
+            function pageWidth(){
+                var b = document.body; if(!b) return 1;
+                var two = window.__rdr.twoUp;
+                return two ? 2 * (two.colW + two.gap) : b.clientWidth;
+            }
+            function totalPages(){
+                var b = document.body; if(!b) return 1;
+                var two = window.__rdr.twoUp;
+                if (two) return twoUpContentPages(b, two);
+                return Math.max(1, Math.round(b.scrollWidth / pageWidth()));
+            }
+            window.__rdrPageWidth = function(){ return pageWidth(); };
             window.getTotalPages = function(){ return totalPages(); };
             window.getCurrentPage = function(){ return window.__rdr.currentPage; };
             // In RTL (and vertical-rl) the scroll runs the other way: page i sits at negative scrollLeft.

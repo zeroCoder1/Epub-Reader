@@ -35,6 +35,7 @@ final class CustomizeThemeViewController: UIViewController {
     private let boldSwitch = UISwitch()
     private let customizeSwitch = UISwitch()
     private let justifySwitch = UISwitch()
+    private let authorColumnsSwitch = UISwitch()
 
     private let lineSpacingSlider = UISlider()
     private let charSpacingSlider = UISlider()
@@ -430,7 +431,45 @@ final class CustomizeThemeViewController: UIViewController {
             justifySwitch.centerYAnchor.constraint(equalTo: row.centerYAnchor)
         ])
         group.addArrangedSubview(row)
+        group.addArrangedSubview(buildAuthorColumnsRow())
         return group
+    }
+
+    // Books that set CSS columns are shown two columns per page on wide screens (iPad, or
+    // iPhone in landscape); off flattens them to one column like other books.
+    private func buildAuthorColumnsRow() -> UIView {
+        let row = UIView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        let label = UILabel()
+        label.text = "Use Book’s Columns"
+        label.font = UIFont.systemFont(ofSize: 18)
+        label.textColor = .label
+
+        let detail = UILabel()
+        detail.text = "Two columns per page on wide screens when a book is designed that way."
+        detail.font = UIFont.systemFont(ofSize: 13)
+        detail.textColor = .secondaryLabel
+        detail.numberOfLines = 0
+
+        authorColumnsSwitch.addTarget(self, action: #selector(authorColumnsChanged), for: .valueChanged)
+
+        [label, detail, authorColumnsSwitch].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false
+            row.addSubview($0)
+        }
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: row.topAnchor, constant: 14),
+            label.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 20),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: authorColumnsSwitch.leadingAnchor, constant: -12),
+            detail.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 3),
+            detail.leadingAnchor.constraint(equalTo: label.leadingAnchor),
+            detail.trailingAnchor.constraint(equalTo: authorColumnsSwitch.leadingAnchor, constant: -12),
+            detail.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -14),
+            authorColumnsSwitch.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -20),
+            authorColumnsSwitch.centerYAnchor.constraint(equalTo: row.centerYAnchor)
+        ])
+        return row
     }
 
     private func buildResetButton() -> UIView {
@@ -455,6 +494,7 @@ final class CustomizeThemeViewController: UIViewController {
         boldSwitch.isOn = (d.string(forKey: "fontWeight") ?? "normal") == "bold"
         customizeSwitch.isOn = d.object(forKey: "customizeLayoutEnabled") != nil ? d.bool(forKey: "customizeLayoutEnabled") : true
         justifySwitch.isOn = d.bool(forKey: "justifyText")
+        authorColumnsSwitch.isOn = ReaderViewController.authorColumnsEnabled
 
         lineSpacingSlider.value = d.object(forKey: "lineHeight") != nil ? Float(d.double(forKey: "lineHeight")) : 1.6
         charSpacingSlider.value = Float(d.double(forKey: "letterSpacing"))
@@ -482,6 +522,7 @@ final class CustomizeThemeViewController: UIViewController {
         let d = UserDefaults.standard
         d.set(boldSwitch.isOn ? "bold" : "normal", forKey: "fontWeight")
         d.set(justifySwitch.isOn, forKey: "justifyText")
+        d.set(authorColumnsSwitch.isOn, forKey: "authorColumns")
         d.set(customizeSwitch.isOn, forKey: "customizeLayoutEnabled")
         if customizeSwitch.isOn {
             d.set(Double(lineSpacingSlider.value), forKey: "lineHeight")
@@ -569,6 +610,7 @@ final class CustomizeThemeViewController: UIViewController {
 
     @objc private func boldChanged() { updatePreview(); persist() }
     @objc private func justifyChanged() { updatePreview(); persist() }
+    @objc private func authorColumnsChanged() { persist() }
     @objc private func customizeToggleChanged() { updateDimming(); persist() }
 
     @objc private func lineSpacingChanged() { refreshValueLabels(); updatePreview(); persist() }
@@ -581,6 +623,7 @@ final class CustomizeThemeViewController: UIViewController {
         d.set("Georgia", forKey: "fontFamily")
         d.set("normal", forKey: "fontWeight")
         d.set(false, forKey: "justifyText")
+        d.set(true, forKey: "authorColumns")
         d.set(true, forKey: "customizeLayoutEnabled")
         d.set(1.6, forKey: "lineHeight")
         d.set(0.0, forKey: "letterSpacing")
