@@ -220,10 +220,21 @@ class ThemesSettingsViewController: UIViewController {
 
         brightnessSlider.minimumValue = 0
         brightnessSlider.maximumValue = 1
-        brightnessSlider.value = 0.35
+        brightnessSlider.value = Float(UIScreen.main.brightness)
+        brightnessSlider.addTarget(self, action: #selector(brightnessChanged), for: .valueChanged)
 
         rootStack.addArrangedSubview(controlRow)
         rootStack.addArrangedSubview(brightnessRow)
+    }
+
+    @objc private func brightnessChanged() {
+        (view.window?.windowScene?.screen ?? UIScreen.main).brightness = CGFloat(brightnessSlider.value)
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // Brightness can change outside the app (Control Center); start from the current level.
+        brightnessSlider.value = Float((view.window?.windowScene?.screen ?? UIScreen.main).brightness)
     }
 
     private func layoutCapsule(_ stack: UIStackView, first: UIButton, second: UIButton) {
