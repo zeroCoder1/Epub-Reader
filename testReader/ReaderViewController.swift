@@ -2250,7 +2250,7 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
         let isDarkMode = UserDefaults.standard.bool(forKey: "isDarkMode")
         let bg = isDarkMode ? darkBackground : backgroundColor
         let color = isDarkMode ? darkText : textColor
-        return "{ fontFamily: '\(fontFamily)', fontSize: \(fontSize), fontWeight: '\(fontWeight)', color: '\(color)', bg: '\(bg)', lineHeight: \(lineHeight), letterSpacing: \(letterSpacing), wordSpacing: \(wordSpacing), margins: \(margins), justify: \(justify), authorColumns: \(Self.authorColumnsEnabled), spread: \(spreadThemeValue) }"
+        return "{ fontFamily: '\(fontFamily)', fontSize: \(fontSize), fontWeight: '\(fontWeight)', color: '\(color)', bg: '\(bg)', lineHeight: \(lineHeight), letterSpacing: \(letterSpacing), wordSpacing: \(wordSpacing), margins: \(margins), justify: \(justify), authorColumns: \(Self.authorColumnsEnabled), spread: \(spreadThemeValue), forceLineHeight: \(abs(lineHeight - 1.6) > 0.001) }"
     }
 
     // Tells the paginator how pages fill the screen: 0 one page, 1 two pages in this view
@@ -2330,6 +2330,11 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
                 var padT = v ? 18 : 50, padB = v ? 44 : 120;
                 return 'html{margin:0 !important;padding:calc(env(safe-area-inset-top) + '+padT+'px) calc(env(safe-area-inset-right) + '+(24+mg)+'px) calc(env(safe-area-inset-bottom) + '+padB+'px) calc(env(safe-area-inset-left) + '+(24+mg)+'px) !important;height:100% !important;overflow:hidden !important;box-sizing:border-box !important;background:'+t.bg+' !important;-webkit-text-size-adjust:100% !important;}' +
                     'body{margin:0 !important;padding:0 !important;box-sizing:border-box !important;height:100% !important;overflow:hidden !important;'+dir+'background:'+t.bg+' !important;color:'+t.color+' !important;font-family:'+t.fontFamily+',Georgia,serif !important;font-size:'+t.fontSize+'px !important;font-weight:'+(t.fontWeight||'normal')+' !important;line-height:'+t.lineHeight+' !important;letter-spacing:'+(t.letterSpacing||0)+'px !important;word-spacing:'+(t.wordSpacing||0)+'px !important;'+align+'}' +
+                    // Books usually set line-height on their paragraphs (e.g. Calibre's `.calibre1 {line-height:1.2}`),
+                    // which beats the value inherited from body. Once the reader picks a line spacing,
+                    // apply it to the text blocks themselves; headings and inline elements (drop caps)
+                    // keep the book's own values.
+                    (t.forceLineHeight ? 'body p,body li,body dd,body dt,body blockquote,body td,body th,body div,body pre,body address,body figcaption{line-height:'+t.lineHeight+' !important;}' : '') +
                     'img,svg,video{max-width:100% !important;max-height:100% !important;height:auto !important;}' +
                     'canvas{max-width:100% !important;}' +
                     // Author CSS multi-column (column-count/width) conflicts with our own column
