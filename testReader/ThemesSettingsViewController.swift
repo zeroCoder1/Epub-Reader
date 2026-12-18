@@ -203,7 +203,12 @@ class ThemesSettingsViewController: UIViewController {
         sunButton.addTarget(self, action: #selector(themeModeTapped), for: .touchUpInside)
 
         layoutCapsule(sizeControl, first: smallAButton, second: bigAButton)
-        layoutCapsule(modeControl, first: boltButton, second: sunButton)
+        if Self.isRunningOnMac {
+            // No page-turn picker on a Mac: this pill holds only the light/dark mode button.
+            layoutSingleCapsule(modeControl, button: sunButton)
+        } else {
+            layoutCapsule(modeControl, first: boltButton, second: sunButton)
+        }
 
         controlRow.addArrangedSubview(sizeControl)
         controlRow.addArrangedSubview(modeControl)
@@ -223,9 +228,14 @@ class ThemesSettingsViewController: UIViewController {
         brightnessSlider.value = Float(UIScreen.main.brightness)
         brightnessSlider.addTarget(self, action: #selector(brightnessChanged), for: .valueChanged)
 
+        // An app can't change a Mac display's brightness.
+        brightnessRow.isHidden = Self.isRunningOnMac
+
         rootStack.addArrangedSubview(controlRow)
         rootStack.addArrangedSubview(brightnessRow)
     }
+
+    private static let isRunningOnMac = ProcessInfo.processInfo.isiOSAppOnMac || ProcessInfo.processInfo.isMacCatalystApp
 
     @objc private func brightnessChanged() {
         (view.window?.windowScene?.screen ?? UIScreen.main).brightness = CGFloat(brightnessSlider.value)
@@ -281,6 +291,23 @@ class ThemesSettingsViewController: UIViewController {
         stack.heightAnchor.constraint(equalToConstant: 44).isActive = true
         dividerWrapper.widthAnchor.constraint(equalToConstant: 1).isActive = true
         firstWrapper.widthAnchor.constraint(equalTo: secondWrapper.widthAnchor).isActive = true
+    }
+
+    // The same pill shape holding a single centred button.
+    private func layoutSingleCapsule(_ stack: UIStackView, button: UIButton) {
+        stack.axis = .horizontal
+        stack.backgroundColor = .tertiarySystemFill
+        stack.layer.cornerRadius = 22
+        stack.clipsToBounds = true
+        let wrapper = UIView()
+        wrapper.addSubview(button)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            button.centerXAnchor.constraint(equalTo: wrapper.centerXAnchor),
+            button.centerYAnchor.constraint(equalTo: wrapper.centerYAnchor)
+        ])
+        stack.addArrangedSubview(wrapper)
+        stack.heightAnchor.constraint(equalToConstant: 44).isActive = true
     }
 
     private func setupCards() {

@@ -37,6 +37,7 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
     //  .spreadPages   two page views around a centre spine, curled one leaf at a time (page curl)
     enum ReaderLayoutMode { case single, spreadColumns, spreadPages }
     private var layoutMode: ReaderLayoutMode = .single // the mode the current page controller was built for
+    private var resizeWorkItem: DispatchWorkItem? // debounces re-layout while a Mac window is being resized
     private let pageLabel = UILabel()
     private var pageLabelShowsTotal = false
     private var bookmarks: [Bookmark] = []
@@ -166,16 +167,32 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-            guard let self = self, !self.isFixedLayoutBook, !self.spineItems.isEmpty else { return }
-            // Turning an iPad between portrait (one page) and landscape (two pages) changes the
-            // layout mode: rebuild at the same text. Otherwise just re-flow for the new size.
-            if self.desiredLayoutMode() != self.layoutMode {
-                self.relayoutKeepingPlace()
-            } else {
-                self.refreshVisibleReflowLayout()
-            }
+            guard let self = self else { return }
+            // Resizing a Mac window sends a stream of size changes; re-lay out once it settles
+            // rather than rebuilding the reader on every step of the drag.
+            guard Self.isRunningOnMac else { self.applyLayoutForCurrentSize(); return }
+            self.resizeWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in self?.applyLayoutForCurrentSize() }
+            self.resizeWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
         }
     }
+
+    private func applyLayoutForCurrentSize() {
+        guard !isFixedLayoutBook, !spineItems.isEmpty else { return }
+        // Turning an iPad between portrait (one page) and landscape (two pages), or resizing a Mac
+        // window across that width, changes the layout mode: rebuild at the same text. Otherwise
+        // just re-flow for the new size.
+        if desiredLayoutMode() != layoutMode {
+            relayoutKeepingPlace()
+        } else {
+            refreshVisibleReflowLayout()
+        }
+    }
+
+    // The iPad app running on a Mac (Apple Silicon "Designed for iPad"), where the reader lives in a
+    // freely resizable window instead of rotating.
+    static let isRunningOnMac = ProcessInfo.processInfo.isiOSAppOnMac || ProcessInfo.processInfo.isMacCatalystApp
 
     // Re-lays-out the currently visible reflowable chapter for the current bounds and re-anchors to
     // the equivalent page. Runs after the webview has taken its new size.
@@ -329,12 +346,16 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
     }
 
     // The transition actually used: page curl can't flip its direction for RTL, so RTL books slide.
+    // On a Mac it's always Slide (the page-turn picker is hidden there).
     private func effectiveTransition() -> ReaderPageTransition {
+        if Self.isRunningOnMac { return .slide }
         let transition = ReaderPageTransition(rawValue: UserDefaults.standard.string(forKey: "pageTransition") ?? "slide") ?? .slide
         return (isRTL && transition == .curl) ? .slide : transition
     }
 
-    // iPad in landscape reads like an open book: two pages side by side.
+    // iPad in landscape reads like an open book: two pages side by side. The same holds for the
+    // iPad app on a Mac (it reports the .pad idiom there), where a wide window gets two pages and a
+    // narrow or tall one gets one, so resizing the window switches between them like rotating.
     private func desiredLayoutMode() -> ReaderLayoutMode {
         guard !isFixedLayoutBook, UIDevice.current.userInterfaceIdiom == .pad else { return .single }
         let size = view.bounds.size
@@ -617,7 +638,11 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
         actionStack.axis = .horizontal
         actionStack.spacing = 8
         actionStack.distribution = .fillEqually
-        [shareButton, transitionButton, highlightsButton,quickBookmarkButton]
+        // A Mac window doesn't rotate, so the rotation-lock button is left out there.
+        let actionButtons = Self.isRunningOnMac
+            ? [shareButton, highlightsButton, quickBookmarkButton]
+            : [shareButton, transitionButton, highlightsButton, quickBookmarkButton]
+        actionButtons
             .map { glassWrap($0, height: 50, cornerRadius: 25) }
             .forEach { actionStack.addArrangedSubview($0) }
 
