@@ -135,9 +135,15 @@ class ThemesSettingsViewController: UIViewController {
         view.addSubview(materialView)
         materialView.contentView.addSubview(rootStack)
 
+        // Full width (less margins) on a phone; on wide screens (iPad landscape, a Mac window) it
+        // stays a phone-sized panel centred at the bottom instead of stretching across.
+        let fillWidth = materialView.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -36)
+        fillWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            materialView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 18),
-            materialView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18),
+            materialView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            materialView.widthAnchor.constraint(lessThanOrEqualToConstant: 460),
+            materialView.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 18),
+            fillWidth,
             materialView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
             materialView.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 90),
 
