@@ -2343,6 +2343,7 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
             var m = document.querySelector('meta[name=viewport]');
             if(!m){ m = document.createElement('meta'); m.setAttribute('name','viewport'); (document.head || document.documentElement).appendChild(m); }
             m.setAttribute('content','width=device-width, initial-scale=1, viewport-fit=cover');
+            var pagePadTop = 50, pagePadSide = 24; // horizontal reading; safe-area insets are added in CSS
             function baseCSS(){
                 var t = window.__rdr.theme;
                 var mg = (t.margins || 0);
@@ -2352,8 +2353,8 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
                 var align = v ? '' : ('text-align:'+(t.justify?'justify':(rtl?'right':'left'))+' !important;');
                 // In vertical writing the top/bottom padding is the LINE LENGTH, so keep it small;
                 // horizontal reading keeps the roomier chrome padding.
-                var padT = v ? 18 : 50, padB = v ? 44 : 120;
-                return 'html{margin:0 !important;padding:calc(env(safe-area-inset-top) + '+padT+'px) calc(env(safe-area-inset-right) + '+(24+mg)+'px) calc(env(safe-area-inset-bottom) + '+padB+'px) calc(env(safe-area-inset-left) + '+(24+mg)+'px) !important;height:100% !important;overflow:hidden !important;box-sizing:border-box !important;background:'+t.bg+' !important;-webkit-text-size-adjust:100% !important;}' +
+                var padT = v ? 18 : pagePadTop, padB = v ? 44 : 120;
+                return 'html{margin:0 !important;padding:calc(env(safe-area-inset-top) + '+padT+'px) calc(env(safe-area-inset-right) + '+(pagePadSide+mg)+'px) calc(env(safe-area-inset-bottom) + '+padB+'px) calc(env(safe-area-inset-left) + '+(pagePadSide+mg)+'px) !important;height:100% !important;overflow:hidden !important;box-sizing:border-box !important;background:'+t.bg+' !important;-webkit-text-size-adjust:100% !important;}' +
                     'body{margin:0 !important;padding:0 !important;box-sizing:border-box !important;height:100% !important;overflow:hidden !important;'+dir+'background:'+t.bg+' !important;color:'+t.color+' !important;font-family:'+t.fontFamily+',Georgia,serif !important;font-size:'+t.fontSize+'px !important;font-weight:'+(t.fontWeight||'normal')+' !important;line-height:'+t.lineHeight+' !important;letter-spacing:'+(t.letterSpacing||0)+'px !important;word-spacing:'+(t.wordSpacing||0)+'px !important;'+align+'}' +
                     // Books usually set line-height on their paragraphs (e.g. Calibre's `.calibre1 {line-height:1.2}`),
                     // which beats the value inherited from body. Once the reader picks a line spacing,
@@ -2457,13 +2458,15 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
             }
             // The author's column rule, drawn once at the centre of the visible page. A real
             // column-rule would also be painted in the gap between pages, showing at the edges.
+            // Placed with the page padding's own expression, so it moves with the text when the
+            // safe-area insets change after layout (a page or window settling on screen).
             function twoUpRuleCSS(b, two){
                 if (!two.rule) return '';
-                var cs = getComputedStyle(b), bb = b.getBoundingClientRect();
-                var x = bb.left + (b.clientLeft || 0) + (parseFloat(cs.paddingLeft) || 0) + two.colW + two.gap / 2;
                 var rw = parseFloat(two.rule.width) || 1;
-                return 'html::after{content:"";position:fixed;pointer-events:none;left:' + (x - rw / 2) + 'px;top:' + bb.top +
-                    'px;height:' + b.clientHeight + 'px;border-left:' + rw + 'px ' + two.rule.style + ' ' + two.rule.color + ';}';
+                var x = pagePadSide + (window.__rdr.theme.margins || 0) + two.colW + two.gap / 2 - rw / 2;
+                return 'html::after{content:"";position:fixed;pointer-events:none;left:calc(env(safe-area-inset-left) + ' + x +
+                    'px);top:calc(env(safe-area-inset-top) + ' + pagePadTop + 'px);height:' + b.clientHeight + 'px;border-left:' +
+                    rw + 'px ' + two.rule.style + ' ' + two.rule.color + ';}';
             }
             function injectStyle(){
                 var b = document.body;
