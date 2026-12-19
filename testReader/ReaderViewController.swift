@@ -2327,6 +2327,7 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
                         var gap = parseFloat(cs.columnGap || cs.webkitColumnGap);
                         var ruleStyle = cs.columnRuleStyle || cs.webkitColumnRuleStyle || 'none';
                         return { count: count >= 2 ? count : 0, width: width > 0 ? width : 0, gap: gap > 0 ? gap : 0,
+                                 balance: (cs.columnFill || cs.webkitColumnFill || 'balance') !== 'auto',
                                  rule: ruleStyle === 'none' ? null : { style: ruleStyle,
                                        width: cs.columnRuleWidth || cs.webkitColumnRuleWidth,
                                        color: cs.columnRuleColor || cs.webkitColumnRuleColor } };
@@ -2401,11 +2402,19 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
                 var colW = Math.floor((w - gap) / 2);
                 if (colW < Math.max(fs * 15, a.width || 0)) return null;
                 // Integer columns with the gap absorbing the remainder keep page steps exact.
-                return { colW: colW, gap: w - 2 * colW, rule: a.rule };
+                return { colW: colW, gap: w - 2 * colW, rule: a.rule, balance: !!a.balance };
             }
             function removeSpreadPad(){
                 var pads = document.querySelectorAll('[data-rdr-pad]');
-                for (var i = 0; i < pads.length; i++) pads[i].parentNode.removeChild(pads[i]);
+                for (var i = 0; i < pads.length; i++) {
+                    var p = pads[i], before = p.previousSibling, after = p.nextSibling;
+                    // Rejoin a text node that balanceLastPage split to place its spacer.
+                    if (p.getAttribute('data-rdr-pad') === 'split' && before && after && before.nodeType === 3 && after.nodeType === 3) {
+                        before.appendData(after.data);
+                        after.parentNode.removeChild(after);
+                    }
+                    p.parentNode.removeChild(p);
+                }
             }
             // XHTML documents report tag names in lowercase, HTML ones in uppercase.
             var mediaTag = /^(img|svg|video|canvas|object|embed|iframe|hr)$/i;
@@ -2439,6 +2448,79 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
                 var step = two.colW + two.gap;
                 var col = rtl ? Math.floor((originR - rect.right + 1) / step) : Math.floor((rect.left - originL + 1) / step);
                 return Math.max(1, Math.floor(Math.max(0, col) / 2) + 1);
+            }
+            // Books asking for columns get them balanced unless they say column-fill:auto: the text
+            // on the chapter's last page is split evenly instead of filling the left column first.
+            // (WebKit only balances natively when the whole chapter fits one page.) An empty float
+            // placed where the text should split fills the rest of the left column, so the lines
+            // after it flow into the right one. It holds no text, so text offsets are unaffected.
+            // Each attempt is measured and undone if it doesn't leave a balanced page.
+            function balanceLastPage(b, two){
+                if (!two.balance) return;
+                var pages = twoUpContentPages(b, two), leftCol = (pages - 1) * 2, step = two.colW + two.gap;
+                var bb = b.getBoundingClientRect(), colTop = bb.top, colH = b.clientHeight;
+                b.scrollLeft = 0;
+                function colOf(r){ return rtl ? Math.floor((bb.left + b.clientWidth - r.right + 1) / step) : Math.floor((r.left - bb.left + 1) / step); }
+                // Line and media boxes on the last page, in document order.
+                function lastPageBoxes(){
+                    var walker = document.createTreeWalker(b, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, null);
+                    while (walker.lastChild()) {}
+                    var found = [], n = walker.currentNode, done = false;
+                    while (n && n !== b && !done) {
+                        var rects = null;
+                        if (n.nodeType === 3 && n.data.trim()) {
+                            var rg = document.createRange(); rg.selectNodeContents(n); rects = rg.getClientRects();
+                        } else if (n.nodeType === 1 && mediaTag.test(n.nodeName)) { rects = n.getClientRects(); }
+                        for (var i = rects ? rects.length - 1 : -1; i >= 0; i--) {
+                            var r = rects[i];
+                            if (!(r.width > 0 && r.height > 0)) continue;
+                            var c = colOf(r);
+                            if (c < leftCol) { done = true; break; }
+                            found.push({ node: n, col: c, top: r.top - colTop, bottom: r.bottom - colTop });
+                        }
+                        n = walker.previousNode();
+                    }
+                    return found.reverse();
+                }
+                function used(boxes, col){ return boxes.reduce(function(m, x){ return x.col === col ? Math.max(m, x.bottom) : m; }, 0); }
+                var boxes = lastPageBoxes();
+                var left = used(boxes, leftCol), right = used(boxes, leftCol + 1);
+                var lineH = parseFloat(getComputedStyle(b).lineHeight) || 24;
+                if (boxes.length < 4 || left - right < lineH * 1.5) return;
+                var half = (left + right) / 2, tries = 0, lastTop = -1;
+                for (var k = 1; k < boxes.length && tries < 6; k++) {
+                    var box = boxes[k], prevBox = boxes[k - 1];
+                    // Split before the first line that starts past the halfway point.
+                    if (box.col !== leftCol || box.top < half - lineH * 0.5 || box.top < prevBox.bottom - 2 || box.top <= lastTop) continue;
+                    lastTop = box.top; tries++;
+                    var before = prevBox.node.parentNode;
+                    if (before.closest && before.closest('h1,h2,h3,h4,h5,h6')) continue; // keep headings with their text
+                    var node = box.node, at = 0;
+                    if (node.nodeType === 3) {
+                        // First visible character on that line.
+                        var probe = document.createRange(), hit = -1;
+                        for (var c = 0; c < node.data.length; c++) {
+                            if (!node.data[c].trim()) continue;
+                            probe.setStart(node, c); probe.setEnd(node, c + 1);
+                            var pr = probe.getBoundingClientRect();
+                            if (pr.width > 0 && colOf(pr) === leftCol && pr.top - colTop >= box.top - 1) { hit = c; break; }
+                        }
+                        if (hit < 0) continue;
+                        at = hit;
+                    }
+                    var pad = document.createElement('span');
+                    pad.setAttribute('data-rdr-pad', at > 0 ? 'split' : '');
+                    pad.setAttribute('aria-hidden', 'true');
+                    pad.style.cssText = 'display:block !important;float:left !important;width:100% !important;min-width:0 !important;height:' +
+                        Math.max(1, Math.floor(colH - box.top - 2)) + 'px !important;margin:0 !important;padding:0 !important;border:0 !important;background:none !important;';
+                    if (at > 0) node = node.splitText(at);
+                    node.parentNode.insertBefore(pad, node);
+                    var now = lastPageBoxes(), l = used(now, leftCol), r2 = used(now, leftCol + 1);
+                    if (twoUpContentPages(b, two) === pages && l > 0 && r2 > 0 && r2 <= l + 4) return;
+                    removeSpreadPad();
+                    // The rejoined text node replaces the split one for the next attempt.
+                    boxes = lastPageBoxes();
+                }
             }
             // The browser clamps scrolling to the content edge, so if the last page's second
             // column doesn't exist the final page would shift sideways. Empty column-breaking
@@ -2506,6 +2588,7 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
                     b.style.setProperty('max-width', w + 'px', 'important');
                     b.style.setProperty('height', h + 'px', 'important');
                     if (two) {
+                        balanceLastPage(b, two);
                         padToFullSpread(b, two);
                         ensureStyle().textContent += twoUpRuleCSS(b, two);
                     }
