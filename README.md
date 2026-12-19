@@ -1,7 +1,7 @@
 # Epub-Reader
 
 
-A native EPUB reader for iPhone and iPad, rebuilt from the ground up in Swift/UIKit. It parses EPUB 2 and EPUB 3 packages — reflowable **and** fixed-layout — and renders them in a `WKWebView` with highlighting, bookmarks, a table of contents, resume-where-you-left-off, and rich theming.
+A native EPUB reader for iPhone, iPad, and Apple silicon Macs, rebuilt from the ground up in Swift/UIKit. It parses EPUB 2 and EPUB 3 packages — reflowable **and** fixed-layout — and renders them in a `WKWebView` with two-page spreads, in-book search, highlighting, bookmarks, a table of contents, resume-where-you-left-off, and rich theming. A built-in catalog lets you download free books from Project Gutenberg and Open Library.
 
 ## Screenshots
 
@@ -50,13 +50,22 @@ A native EPUB reader for iPhone and iPad, rebuilt from the ground up in Swift/UI
 ## Features
 
 ### Library
-- Browse a list of available books with cover art and titles.
+- Browse a list of available books with cover art, titles, and authors.
 - Automatic discovery of EPUB files bundled in the app and dropped into the app's Documents directory (searched recursively).
+- Books downloaded from Discover appear here too; swipe to delete them.
 - Tap any book to start reading.
+
+### Discover (online catalog)
+- Browse and search free books from **Project Gutenberg** and **Open Library**, and download them straight into the library.
+- Downloads clean up after themselves: books you haven't opened for 14 days are removed, and the total is capped at about 300 MB, dropping the least recently used first.
+- Your reading position, highlights, and bookmarks are kept when a download is removed, so downloading the book again picks up where you left off.
 
 ### Reading experience
 - EPUB 2 and EPUB 3 parsing of spine, metadata, cover image, and navigation (EPUB 3 nav document, EPUB 2 NCX, with landmarks/`<guide>` fallback).
 - Paginated rendering using CSS multi-column layout in `WKWebView` — no continuous scrolling.
+- **Two-page spreads** on iPad in landscape and in wide Mac windows, with a page curl that turns around the center spine on iPad.
+- **Author columns** — books whose CSS asks for multiple columns get a two-column page when the screen is wide enough, with the last page of each chapter balanced. Turn it off with "Use Book's Columns" in Customize Theme.
+- **Right-to-left books** turn pages in the correct direction, and **vertical writing** (縦書き) is supported.
 - Turn pages by tapping the page edges or swiping; move between chapters seamlessly.
 - **Resume reading** — each book reopens exactly where you left off.
 - Books load off the main thread behind a loading indicator, so opening never blocks the UI.
@@ -66,7 +75,7 @@ A native EPUB reader for iPhone and iPad, rebuilt from the ground up in Swift/UI
 - Immersive mode: tap the center to hide/show the reading chrome.
 - Floating menu button and a glass command panel for quick actions.
 - Share the current book.
-- Orientation lock toggle to pin the current orientation.
+- Orientation lock toggle to pin the current orientation (iPhone and iPad).
 
 ### Fixed-layout books (comics, picture books, manga)
 - Automatic detection of pre-paginated (`rendition:layout`) content.
@@ -77,13 +86,19 @@ A native EPUB reader for iPhone and iPad, rebuilt from the ground up in Swift/UI
 ### Page transitions
 Choose how pages animate:
 - Slide
-- Page curl
+- Page curl (left-to-right books)
 - Scroll
+
+On a Mac, pages always use Slide.
 
 ### Table of contents
 - Chapter list with per-chapter page numbers, book cover, and overall progress.
 - Book details in the header — author, publisher, language, publication year, and description (each shown only when the EPUB provides it).
 - Tap a chapter to jump straight to it.
+
+### Search
+- Search the full text of the open book, with a snippet, chapter, and page number for each result.
+- Tap a result to jump to the matching page, with the match highlighted.
 
 ### Highlights
 - Select text and highlight it in your choice of color (yellow, green, pink, blue, orange).
@@ -104,6 +119,7 @@ Choose how pages animate:
 - Six built-in themes — Original, Quiet, Paper, Bold, Calm, and Focus — each with tailored light and dark renditions.
 - Appearance modes: Light, Dark, and Match Device.
 - Increase or decrease font size on the fly.
+- Screen brightness slider (iPhone and iPad).
 - **Customize Theme** screen with a live, sticky preview:
   - Font family (Charter, Georgia, Times New Roman, Palatino, Helvetica, System)
   - Bold text
@@ -112,6 +128,7 @@ Choose how pages animate:
   - Word spacing
   - Margins
   - Justified text
+  - Use Book's Columns
   - Reset to defaults
 - All theme and typography choices are remembered between sessions.
 
@@ -121,8 +138,11 @@ Choose how pages animate:
 - Imports are size- and entry-count-limited before extraction (zip-bomb protection), and extracted files are cleaned up when the reader closes.
 - The reading `WKWebView` recovers automatically if its content process is terminated under memory pressure.
 
+## Running on a Mac
+The iPad app runs as is on Apple silicon Macs; there is no separate Mac Catalyst target. In Xcode, choose **My Mac (Designed for iPad)** as the run destination. Widen the window to get two pages side by side.
+
 ## Adding your own books
-Drop an EPUB 3 file into the app's resources (or the on-device Documents directory) and it will be discovered, parsed, and listed in the library.
+Drop an EPUB file into the app's resources (or the on-device Documents directory) and it will be discovered, parsed, and listed in the library.
 
 A good sample to test with:
 `http://code.google.com/p/epub-revision/downloads/detail?name=9780316000000_MobyDick_r2.epub`
@@ -132,7 +152,8 @@ More about EPUB 3 features: http://idpf.org/epub/30
 ## Requirements
 - Swift 5, UIKit (programmatic Auto Layout)
 - Xcode with a recent iOS SDK
-- iPhone and iPad supported
+- iOS / iPadOS 16.6 or later, or a Mac with Apple silicon
+- [SwiftSoup](https://github.com/scinfu/SwiftSoup) and [ZipArchive](https://github.com/ZipArchive/ZipArchive), fetched by Swift Package Manager
 
 ## Contributing
 If you add enhancements to the existing code, please contribute those changes back here as well.
