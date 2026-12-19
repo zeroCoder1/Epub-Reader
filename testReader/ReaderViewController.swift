@@ -2406,6 +2406,8 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
                 var pads = document.querySelectorAll('[data-rdr-pad]');
                 for (var i = 0; i < pads.length; i++) pads[i].parentNode.removeChild(pads[i]);
             }
+            // XHTML documents report tag names in lowercase, HTML ones in uppercase.
+            var mediaTag = /^(img|svg|video|canvas|object|embed|iframe|hr)$/i;
             // Two-up pages are counted from where the content really ends, not from scrollWidth:
             // a trailing column holding only the last paragraph's bottom margin would otherwise
             // add a blank page. Walks back from the end to the last visible text or media.
@@ -2413,7 +2415,6 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
                 var cs = getComputedStyle(b), bb = b.getBoundingClientRect();
                 var originL = bb.left + (b.clientLeft || 0) + (parseFloat(cs.paddingLeft) || 0);
                 var originR = originL + b.clientWidth;
-                var media = /^(IMG|SVG|VIDEO|CANVAS|OBJECT|EMBED|IFRAME|HR|svg)$/;
                 var walker = document.createTreeWalker(b, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
                     acceptNode: function(n){ return n.nodeType === 1 && n.hasAttribute('data-rdr-pad') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT; }
                 });
@@ -2424,7 +2425,7 @@ class ReaderViewController: UIViewController, WKNavigationDelegate, UIPageViewCo
                     var rects = null;
                     if (n.nodeType === 3 && n.textContent.trim()) {
                         var rg = document.createRange(); rg.selectNodeContents(n); rects = rg.getClientRects();
-                    } else if (n.nodeType === 1 && media.test(n.nodeName)) {
+                    } else if (n.nodeType === 1 && mediaTag.test(n.nodeName)) {
                         rects = n.getClientRects();
                     }
                     for (var i = rects ? rects.length - 1 : -1; i >= 0; i--) {
